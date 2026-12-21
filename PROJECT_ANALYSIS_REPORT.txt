@@ -1,0 +1,574 @@
+PROJECT ANALYSIS REPORT
+Parallel and Distributed Web Crawler (PDCrawler)
+================================================
+
+1. PROJECT OVERVIEW
+-------------------
+This project is a Python web crawler that can operate in two modes:
+
+- Sequential crawling: downloads and processes one page at a time.
+- Parallel crawling: downloads multiple pages concurrently using threads.
+
+The project compares execution time, stores page and performance results,
+and can generate Matplotlib performance graphs. Although the project is
+named "Parallel and Distributed Web Crawler," the current implementation is
+parallel on one machine. It is not distributed across multiple computers.
+
+
+2. PROJECT STRUCTURE
+--------------------
+main.py
+  Main command-line entry point. Parses arguments, starts crawling, stores
+  or exports results, reports metrics, and generates graphs.
+
+crawler/
+  Package containing crawler functionality.
+
+crawler/sequential.py
+  Recursive, depth-first sequential web crawler.
+
+crawler/parallel.py
+  Thread-pool-based parallel web crawler.
+
+crawler/database.py
+  SQLite database creation and database access functions.
+
+crawler/visualizer.py
+  Reads performance records and creates Matplotlib bar charts.
+
+crawler/config.py
+  Intended configuration constants for page limits, depth, workers, timeout,
+  and user agent.
+
+crawler/parser.py
+  Standalone HTML parser helpers. These helpers are not used by the crawler
+  implementations.
+
+crawler/utils.py
+  Empty URL utility module.
+
+crawler/__init__.py
+  Empty package initializer.
+
+tests/test_parallel.py
+  Empty test file.
+
+data/crawler_results.db
+  SQLite database containing crawled pages and performance metrics.
+
+data/seeds.txt
+  Optional fallback seed URL file. It is currently empty.
+
+cmd.txt
+  Historical command examples used for testing.
+
+.venv/
+  Python virtual environment.
+
+
+3. LOGICAL EXECUTION FLOW
+-------------------------
+1. python main.py is executed.
+2. argparse reads --mode, --url, --save-to-db, and --plot-performance.
+3. If --url is not supplied, the application reads data/seeds.txt.
+4. If the sequential mode is selected, crawl() recursively fetches pages.
+5. If the parallel mode is selected, parallel_crawl() uses a thread pool.
+6. URL, HTTP status, response size, and page title are collected.
+7. Results are written to data/output.csv or inserted into SQLite.
+8. Crawl duration and URL count are reported.
+9. The latest sequential and parallel durations may be compared.
+10. If requested, performance graphs are saved as PNG files.
+
+
+4. MAIN MODULE ANALYSIS
+-----------------------
+
+4.1 main.py
+-----------
+This is the application entry point.
+
+It supports these command-line arguments:
+
+--mode sequential
+  Runs crawler/sequential.py.
+
+--mode parallel
+  Runs crawler/parallel.py.
+
+--url URL
+  Uses the supplied URL as the starting page.
+
+--save-to-db
+  Stores results and performance metrics in data/crawler_results.db.
+
+--plot-performance
+  Creates bar charts from all performance records.
+
+Seed URL behavior:
+- data is created if it does not exist.
+- data/seeds.txt is read if --url is omitted.
+- The first non-processed line is used as the seed.
+- If seeds.txt does not exist, it is created with https://example.com.
+- The existing data/seeds.txt is currently empty.
+
+Timing:
+The application records start_time before crawling and end_time after it.
+The duration includes HTTP waiting, HTML parsing, link extraction,
+thread coordination, and shared-state operations.
+
+Saving behavior:
+- Without --save-to-db, output is saved to data/output.csv.
+- With --save-to-db, output is not written to CSV. It is inserted into SQLite.
+
+Comparison behavior:
+The latest sequential duration and latest parallel duration are loaded from
+the database. The application calculates:
+
+speedup = sequentialDuration / parallelDuration
+percentage improvement =
+    (sequentialDuration - parallelDuration) / sequentialDuration * 100
+
+This is a basic comparison and is reliable only when runs use equivalent
+URLs and similar system/network conditions.
+
+
+4.2 crawler/sequential.py
+-------------------------
+This module implements a recursive depth-first crawler.
+
+For each URL:
+1. It checks whether the URL is already visited.
+2. It adds the URL to the visited set.
+3. It sends an HTTP GET request with a five-second timeout.
+4. It reads the HTTP status code.
+5. It calculates the response size from response.content.
+6. It parses HTML with BeautifulSoup.
+7. It extracts the first <title> element.
+8. It finds href values in <a> elements.
+9. It converts relative links to absolute URLs using urljoin().
+10. It follows links whose domain matches the base/seed domain.
+11. It recursively crawls each unfollowed internal URL.
+12. It appends [URL, status, size, title] to the result list.
+
+Request failures are stored as:
+
+[URL, "Error", 0, "N/A"]
+
+Shared state is passed recursively:
+- visited is the set of visited URLs.
+- results is the list of result rows.
+- base_url defines the domain allowed for following links.
+
+The sequential crawler is logically depth-first. A page branch is completed
+before processing the next branch.
+
+
+4.3 crawler/parallel.py
+-----------------------
+This module is the main parallel-computing implementation.
+
+Thread pool:
+parallel_crawl() creates a ThreadPoolExecutor with a default of ten workers.
+Therefore, up to ten page-fetch tasks may execute concurrently.
+
+The configured WORKERS value in config.py is 4, but this module does not use
+that setting. It defaults to 10 instead.
+
+Task submission:
+The seed URL is submitted to the executor as a future. A future represents
+a task whose result will become available later.
+
+Completion handling:
+as_completed() yields futures as they finish. For each completed page:
+1. The future result contains discovered internal links.
+2. The links are examined.
+3. New links are submitted to the thread pool.
+4. The process continues until no more futures exist.
+
+This creates a dynamic task queue. New work is discovered while existing
+work is running.
+
+Page processing:
+_crawl_page() performs the HTTP request, parses HTML, extracts the title,
+extracts internal links, and stores the page result.
+
+Synchronization:
+threading.Lock protects:
+- visited_urls
+- all_results
+
+The lock prevents simultaneous worker threads from corrupting or updating
+shared structures unsafely.
+
+Domain filtering:
+- urljoin() converts relative href values to absolute URLs.
+- urlparse() extracts each URL's network location.
+- A link is accepted only when its domain equals the seed/base domain.
+
+HTTP failures are recorded as "Error" rows, just as in the sequential mode.
+
+
+4.4 crawler/database.py
+-----------------------
+This module stores results and benchmarks in SQLite.
+
+Database file:
+data/crawler_results.db
+
+crawled_data table:
+id       INTEGER primary key and auto-increment value
+url      URL text
+status   HTTP status code or "Error"
+size     Response size in bytes
+title    Page title or "N/A"
+
+performance_metrics table:
+id           INTEGER primary key and auto-increment value
+mode         sequential or parallel
+duration     Execution time in seconds
+urls_crawled Number of result rows
+timestamp    Automatic SQLite timestamp
+
+Database behavior:
+- Tables are created if missing.
+- Crawled rows are inserted with executemany().
+- Performance records are inserted after each crawl.
+- The latest performance record for a mode is retrieved by timestamp.
+- The database connection is closed after use.
+
+Existing database observations:
+The database contains 150 crawled-data rows. Performance records include:
+
+1. Sequential: 16.8936 seconds, 30 URLs
+2. Parallel:    1.4742 seconds, 30 URLs
+3. Sequential:  7.3690 seconds, 30 URLs
+4. Parallel:    1.2570 seconds, 30 URLs
+5. Parallel:    1.5495 seconds, 30 URLs
+
+The recorded database runs show a major speed improvement for parallel mode.
+
+
+4.5 crawler/visualizer.py
+-------------------------
+This module reads all performance_metrics records and creates:
+
+data/duration_comparison.png
+  A bar chart comparing elapsed durations.
+
+data/urls_crawled.png
+  A bar chart comparing the reported number of crawled URLs.
+
+The intended second file name in source code is:
+data/urls_crawled_comparison.png
+
+Matplotlib figures are closed after saving to avoid retaining open figures.
+
+
+4.6 crawler/config.py
+---------------------
+Declared constants:
+
+MAX_PAGES = 50
+MAX_DEPTH = 2
+WORKERS = 4
+TIMEOUT = 5
+USER_AGENT = "ParallelCrawler/1.0 ..."
+
+Actual status:
+None of these constants are imported or used by the sequential or parallel
+crawlers.
+
+Consequently:
+- No maximum page count is enforced.
+- No maximum crawl depth is enforced.
+- Parallel mode uses ten workers instead of WORKERS.
+- HTTP timeout is hard-coded to five seconds.
+- No custom User-Agent header is configured.
+
+
+4.7 crawler/parser.py
+---------------------
+This module defines extract_links(html, base_url) and
+extract_title(html). It is designed as reusable BeautifulSoup code.
+
+It imports normalize_url() and is_valid_url() from crawler/utils.py.
+However, crawler/utils.py is empty, so the parser module will fail to import
+those functions when used.
+
+Neither parser helper is called by the sequential or parallel crawler.
+Both active crawlers duplicate parsing logic in their own source files.
+
+
+4.8 Empty or incomplete modules
+-------------------------------
+crawler/utils.py:
+  Empty. No URL helper functions are implemented.
+
+crawler/__init__.py:
+  Empty. It does not export or initialize a crawler API.
+
+tests/test_parallel.py:
+  Empty. The project has no active automated tests.
+
+
+5. PARALLEL AND DISTRIBUTED COMPUTING CONCEPTS
+----------------------------------------------
+
+5.1 Parallelism
+---------------
+Parallelism is the overlapping execution of multiple operations.
+
+The thread pool lets the crawler process multiple HTTP requests at once.
+This is useful because web crawling is mostly I/O-bound. Most of a crawl
+worker's time may be spent waiting for network responses.
+
+
+5.2 Concurrency
+---------------
+Concurrency is the management of several tasks that make progress in
+independent or overlapping time periods.
+
+The crawler maintains multiple submitted futures and handles whichever one
+completes next.
+
+
+5.3 Task-Level Parallelism
+--------------------------
+The task unit is a single page fetch.
+
+Each task runs the same _crawl_page() function but receives a different URL.
+
+This is task-level parallelism rather than data-level parallelism.
+
+
+5.4 Dynamic Work Decomposition
+------------------------------
+The complete crawl is divided into discovered page tasks.
+
+Discovering page A creates work for page B and C. Discovering page B creates
+work for page D and E. The task set grows dynamically during execution.
+
+
+5.5 Master-Worker-like Structure
+--------------------------------
+parallel_crawl() acts as the coordinator:
+- submits tasks,
+- receives completion notifications,
+- discovers new tasks,
+- submits newly discovered work.
+
+Each thread acts as a worker:
+- downloads a page,
+- parses HTML,
+- returns links,
+- and stores page data.
+
+
+5.6 Shared-Memory Parallelism
+-----------------------------
+All worker threads run inside the same Python process and share memory.
+
+Shared objects include:
+- visited_urls
+- all_results
+- thread-pool scheduler
+- lock
+
+This is shared-memory parallelism, not distributed-memory parallelism.
+
+
+5.7 Synchronization
+-------------------
+The Lock prevents simultaneous modifications of shared data.
+
+It makes operations such as adding to visited_urls or appending to
+all_results atomic from the perspective of competing threads.
+
+
+5.8 Task Scheduling
+-------------------
+ThreadPoolExecutor automatically assigns submitted tasks to available
+worker threads.
+
+as_completed() determines when futures have finished and allows the crawler
+to process results dynamically.
+
+
+5.9 Futures
+-----------
+A Future is a handle for work that may finish in the future.
+
+The project stores future-to-URL mappings so it can:
+- identify the URL when a future completes,
+- retrieve extracted links,
+- and process exceptions.
+
+
+5.10 Performance Measurement
+----------------------------
+The project measures elapsed wall-clock time and number of crawled URLs.
+
+The comparison implements a basic speedup ratio:
+
+Speedup = Sequential Time / Parallel Time
+
+A speedup greater than 1 means the parallel run was faster in the recorded
+comparison.
+
+
+5.11 Sequential Baseline
+------------------------
+The sequential implementation provides a comparison baseline.
+
+Both modes:
+- follow only the same-domain links,
+- download pages,
+- parse HTML,
+- collect status and size,
+- and extract titles.
+
+The main difference is execution scheduling. Sequential mode waits for each
+branch in recursion. Parallel mode processes several pages concurrently.
+
+
+6. DISTRIBUTED-COMPUTING STATUS
+-------------------------------
+The project is not distributed.
+
+A distributed web crawler would need at least:
+- multiple processes or machines,
+- remote worker communication,
+- a distributed task queue,
+- distributed URL deduplication,
+- machine discovery or worker registration,
+- partitioned or shared storage,
+- machine and task failure handling,
+- retry and fault-tolerance policies.
+
+The current program uses:
+- one process,
+- local threads,
+- local memory,
+- and local SQLite storage.
+
+Therefore, "parallel crawler" accurately describes the implemented project,
+but "distributed crawler" does not describe its current architecture.
+
+
+7. WHAT HAPPENS WHEN THE PROGRAM RUNS
+-------------------------------------
+For a URL such as https://example.com:
+
+Sequential mode:
+1. Download example.com.
+2. Parse its HTML.
+3. Discover the first internal URL.
+4. Download that URL.
+5. Parse and discover another URL.
+6. Continue recursively.
+7. Return to each earlier branch.
+8. Finish all discovered internal paths.
+
+Parallel mode:
+1. Submit example.com to a worker.
+2. Submit discovered URLs to more workers.
+3. Multiple workers download different URLs at the same time.
+4. A Lock protects shared visited and result structures.
+5. Completed future results are processed by as_completed().
+6. New discovered URLs are submitted again.
+7. Worker tasks finish until no more work is scheduled.
+
+Both modes produce similar logical page data, but with different execution
+patterns and potentially different result ordering.
+
+
+8. IMPORTANT LIMITATIONS
+------------------------
+
+1. MAX_PAGES is ignored.
+   There is no hard crawl limit.
+
+2. MAX_DEPTH is ignored.
+   There is no bounded crawl depth.
+
+3. WORKERS is ignored.
+   Parallel mode uses ten workers instead of the configured four.
+
+4. TIMEOUT and USER_AGENT are ignored.
+   Requests use hard-coded settings.
+
+5. Link processing is not atomic across submission.
+   A link can be discovered by several threads before visited_urls is updated,
+   causing duplicate task submissions.
+
+6. The system has no robots.txt support.
+   It does not verify crawler permissions automatically.
+
+7. The system has no request politeness control.
+   It has no delay, throttling, or backoff policy.
+
+8. Database insertion only appends results.
+   Results from older crawls remain mixed with newer crawls.
+
+9. Result ordering is nondeterministic in parallel mode.
+   Threads finish in different orders.
+
+10. Status is stored as HTTP status or "Error".
+    This mixes integer and string values in one logical column.
+
+11. The thread pool is suitable for network waiting, not CPU-heavy parsing.
+
+12. Duplicate URL variants may be crawled separately.
+    Examples include trailing slash differences or URL fragments.
+
+13. The parser module is currently unusable because its utility dependencies
+    do not exist.
+
+14. Automated tests do not exist.
+
+
+9. RECOMMENDED IMPROVEMENTS
+---------------------------
+1. Make config.py the single source of configuration.
+2. Enforce MAX_PAGES and MAX_DEPTH.
+3. Atomically reserve URLs before submitting tasks.
+4. Add a standard URL normalization function.
+5. Complete crawler/utils.py.
+6. Remove duplicate parsing code or use crawler/parser.py.
+7. Add robots.txt handling.
+8. Add delays and domain-level request throttling.
+9. Add retries and exponential backoff.
+10. Track each crawl with a crawl/run identifier in SQLite.
+11. Clear or separate historical crawl records for accurate comparisons.
+12. Add tests for duplicate prevention, domain filtering, depth limits,
+    database persistence, and thread safety.
+13. Use separate task queues and result queues for cleaner architecture.
+14. Add process-based parallelism only if HTML parsing becomes CPU-intensive.
+15. Add remote worker nodes and a shared distributed task queue for a true
+    distributed implementation.
+
+
+10. FINAL CONCLUSION
+--------------------
+This project demonstrates a comparison between sequential and parallel web
+crawling. The sequential crawler recursively processes pages one at a time,
+while the parallel crawler uses Python threads and a thread pool to fetch
+multiple pages concurrently.
+
+The project uses several PDC concepts:
+- parallelism
+- concurrency
+- task scheduling
+- dynamic task creation
+- master-worker coordination
+- shared-memory synchronization
+- futures
+- lock-based synchronization
+- performance measurement
+
+The strongest limitation is that the project is parallel but not truly
+distributed. It also contains several unused, incomplete, or duplicated
+components. The main application and both crawler implementations work
+logically, but configuration, URL utilities, parser reuse, limits, tests,
+and distributed coordination require further development for a complete
+production-style crawler.

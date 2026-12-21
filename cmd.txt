@@ -1,0 +1,13 @@
+ 4841  python main.py --mode parallel --url https://saifdiaries.vercel.app
+ 4842  python main.py --mode parallel --url https://google.com
+ 4843  python main.py --mode sequential --url https://google.com
+ 4844  python main.py --mode sequential --url https://saifdiaries.vercel.app
+ 4845  python main.py --mode parallel --url https://saifdiaries.vercel.app
+ 4846  python main.py --mode sequential --url https://saifdiaries.vercel.app --plot-performance
+ 4847  python main.py --mode sequential --url https://saifdiaries.vercel.app --save-to-db
+ 4848  python main.py --mode parallel --url https://saifdiaries.vercel.app --save-to-db
+ 4849  python main.py --mode sequential --url https://saifdiaries.vercel.app --plot-performance
+ 4850  python main.py --mode sequential --url https://saifdiaries.vercel.app --save-to-db
+ 4851  python main.py --mode parallel --url https://saifdiaries.vercel.app --save-to-db
+ 4852  python main.py --mode sequential --url https://saifdiaries.vercel.app --plot-performance
+ 4853  python main.py --mode parallel --url https://saifdiaries.vercel.app --save-to-db --plot-performance
